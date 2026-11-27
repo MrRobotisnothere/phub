@@ -1,89 +1,283 @@
-import { connect } from 'cloudflare:sockets';
 import PAGE from './page.html';
 
-const flag = c => c && c !== 'XX' ? String.fromCodePoint(...[...c].map(x => 127397 + x.charCodeAt(0))) : '🌐';
+const flag = c => c && c !== 'XX'
+  ? String.fromCodePoint(...[...c].map(x => 127397 + x.charCodeAt(0)))
+  : '🌐';
 const DN = new Intl.DisplayNames(['en'], { type: 'region' });
-const cname = c => { try { return c === 'XX' ? 'Unknown' : DN.of(c); } catch { return c; } };
-const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-const link = p => `https://t.me/proxy?server=${encodeURIComponent(p.s)}&port=${p.p}&secret=${encodeURIComponent(p.k)}`;
-const CC = /^(all|[A-Z]{2})$/, CNT = [5, 10, 20];
-
-async function load(env) {                        // دیتا از برنچ data گیت‌هاب، ۵ دقیقه کش لبه
-  const r = await fetch(`https://raw.githubusercontent.com/${env.GH_REPO}/data/proxies.json`, { cf: { cacheTtl: 300, cacheEverything: true } });
-  if (!r.ok) throw new Error('no data'); return r.json();
-}
-const countries = db => {
-  const m = {}; for (const p of db.proxies) m[p.c] = (m[p.c] || 0) + 1;
-  return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([c, k]) => ({ c, k, name: cname(c), flag: flag(c) }));
+const cname = c => {
+  try { return c === 'XX' ? 'Unknown' : DN.of(c); }
+  catch { return c || 'Unknown'; }
 };
-function pick(db, cc, n) {                        // از ۳n تای سریع‌ترین، رندوم میچینه؛ بعد گروه‌بندی کشور + پینگ
-  const l = (cc === 'all' ? db.proxies : db.proxies.filter(p => p.c === cc)).slice(0, n * 3);
-  for (let i = l.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [l[i], l[j]] = [l[j], l[i]]; }
-  return l.slice(0, n).sort((a, b) => a.c < b.c ? -1 : a.c > b.c ? 1 : a.ms - b.ms);
-}
+const J = (o, status = 200) => new Response(JSON.stringify(o), {
+  status,
+  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+});
+const link = p => `https://t.me/proxy?server=${encodeURIComponent(p.s)}&port=${p.p}&secret=${encodeURIComponent(p.k)}`;
+const CC = /^(all|[A-Z]{2})$/;
+const CNT = [5, 10, 20];
 
-async function tcpTest(h, p) {                    // تست زنده TCP از لبه Cloudflare
-  const t = Date.now(); let s;
-  try {
-    s = connect({ hostname: h, port: p });
-    await Promise.race([s.opened, new Promise((_, r) => setTimeout(() => r(0), 3000))]);
-    return Date.now() - t;
-  } catch { return null; } finally { try { s && s.close(); } catch {} }
-}
-
-const menu = () => ({ text: '🛰 <b>Proxy Hub</b>\nچندتا پروکسی تست‌شده می‌خوای؟', reply_markup: { inline_keyboard: [CNT.map(n => ({ text: String(n), callback_data: 'c:' + n }))] } });
-
-async function bot(env, u) {
-  const api = (m, b) => fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${m}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parse_mode: 'HTML', ...b }) });
-  const cb = u.callback_query, msg = cb ? cb.message : u.message; if (!msg) return;
-  const chat = msg.chat.id;
-  if (!cb) { if (/^\/(start|proxy)(@\w+)?(\s|$)/i.test(msg.text || '')) await api('sendMessage', { chat_id: chat, ...menu() }); return; }
-  const [a, x, y] = cb.data.split(':'), n = +(a === 'c' ? x : y);
-  const edit = o => api('editMessageText', { chat_id: chat, message_id: msg.message_id, disable_web_page_preview: true, ...o });
-  await api('answerCallbackQuery', { callback_query_id: cb.id });
-  if (a === 's') return edit(menu());
-  if (!CNT.includes(n)) return;
-  const db = await load(env).catch(() => null);
-  if (!db) return edit({ text: '⚠️ هنوز داده‌ای جمع نشده، چند دقیقه بعد دوباره امتحان کن.' });
-  if (a === 'c') {
-    const rows = [[{ text: `🌍 همه (${db.alive})`, callback_data: `g:all:${n}` }]];
-    const cs = countries(db).slice(0, 12).map(o => ({ text: `${o.flag} ${o.name} (${o.k})`, callback_data: `g:${o.c}:${n}` }));
-    for (let i = 0; i < cs.length; i += 2) rows.push(cs.slice(i, i + 2));
-    return edit({ text: `🌍 کدوم کشور؟ (${n} تا)`, reply_markup: { inline_keyboard: rows } });
+async function load(env) {
+  if (!env.GH_REPO || env.GH_REPO.includes('YOUR_GITHUB_USER')) {
+    throw new Error('GH_REPO is not configured');
   }
-  if (a === 'g' && CC.test(x)) {
-    const l = pick(db, x, n);
-    if (!l.length) return edit({ text: 'برای این کشور پروکسی زنده‌ای نیست.', reply_markup: { inline_keyboard: [[{ text: '🌍 کشور', callback_data: 'c:' + n }]] } });
-    const mins = Math.round((Date.now() - Date.parse(db.updated)) / 6e4), kb = [];
-    for (let i = 0; i < l.length; i += 2) kb.push(l.slice(i, i + 2).map(p => ({ text: `🔌 ${flag(p.c)} ${p.c} · ${p.ms}ms`, url: link(p) })));
-    kb.push([{ text: '🔄 دسته جدید', callback_data: `g:${x}:${n}` }, { text: '🌍 کشور', callback_data: 'c:' + n }, { text: '🔢 تعداد', callback_data: 's' }]);
-    return edit({ text: `✅ <b>${l.length} پروکسی زنده</b>${x === 'all' ? '' : ' · ' + flag(x) + ' ' + cname(x)}\n🕒 ${mins} دقیقه پیش تست شده، از ${db.alive} پروکسی سالم\n👇 روی هر دکمه بزن تا وصل بشی`, reply_markup: { inline_keyboard: kb } });
+  const r = await fetch(`https://raw.githubusercontent.com/${env.GH_REPO}/data/proxies.json`, {
+    cf: { cacheTtl: 60, cacheEverything: true },
+  });
+  if (!r.ok) throw new Error(`proxy dataset returned ${r.status}`);
+  const db = await r.json();
+  if (!Array.isArray(db.proxies)) throw new Error('invalid proxy dataset');
+  return db;
+}
+
+const countries = db => {
+  const counts = {};
+  for (const proxy of db.proxies) {
+    const code = proxy.c || 'XX';
+    counts[code] = (counts[code] || 0) + 1;
+  }
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([c, k]) => ({ c, k, name: cname(c), flag: flag(c) }));
+};
+
+function pick(db, cc, n) {
+  // Filter first, then take the fastest 3n candidates for the selected country.
+  const candidates = (cc === 'all'
+    ? db.proxies
+    : db.proxies.filter(proxy => proxy.c === cc))
+    .slice(0, n * 3);
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  return candidates.slice(0, n).sort((a, b) =>
+    a.c < b.c ? -1 : a.c > b.c ? 1 : a.ms - b.ms,
+  );
+}
+
+function configuredAdmins(env) {
+  return new Set(String(env.ADMIN_IDS || '').split(',').map(value => value.trim()).filter(Boolean));
+}
+const isAdmin = (env, userId) => configuredAdmins(env).has(String(userId || ''));
+
+const menu = admin => ({
+  text: '🛰 <b>Proxy Hub</b>\nچندتا پروکسی تست‌شده می‌خوای؟',
+  reply_markup: {
+    inline_keyboard: [
+      CNT.map(n => ({ text: String(n), callback_data: `c:${n}` })),
+      ...(admin ? [[{ text: '🛠 پنل مدیریت', callback_data: 'a:home' }]] : []),
+    ],
+  },
+});
+
+const adminPanel = () => ({
+  text: '🛠 <b>پنل مدیریت Proxy Hub</b>\nاز این بخش می‌تونی جمع‌آوری پروکسی‌ها رو دستی اجرا کنی یا وضعیت آخرین دیتاست رو ببینی.',
+  reply_markup: {
+    inline_keyboard: [
+      [{ text: '🔄 دریافت پروکسی‌ها الان', callback_data: 'a:refresh' }],
+      [{ text: '📊 آمار و آخرین به‌روزرسانی', callback_data: 'a:stats' }],
+      [{ text: '⬅️ منوی اصلی', callback_data: 'a:back' }],
+    ],
+  },
+});
+
+async function dispatchCollection(env) {
+  if (!env.GH_TOKEN || !env.GH_REPO) {
+    return { ok: false, error: 'GH_TOKEN یا GH_REPO تنظیم نشده است.' };
+  }
+  const [owner, repo] = env.GH_REPO.split('/');
+  if (!owner || !repo || repo.includes('/')) {
+    return { ok: false, error: 'GH_REPO باید به شکل owner/repository باشد.' };
+  }
+  const branch = env.GH_BRANCH || 'main';
+  const response = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/actions/workflows/collect.yml/dispatches`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.GH_TOKEN}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'proxy-hub-worker',
+      },
+      body: JSON.stringify({ ref: branch }),
+    },
+  );
+  if (response.status !== 200 && response.status !== 204) {
+    return { ok: false, error: `GitHub returned HTTP ${response.status}. Check the token, repository and workflow permissions.` };
+  }
+  return { ok: true };
+}
+
+async function bot(env, update) {
+  if (!env.BOT_TOKEN) return;
+  const api = (method, body) => fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parse_mode: 'HTML', ...body }),
+  });
+
+  const callback = update.callback_query;
+  const message = callback ? callback.message : update.message;
+  if (!message?.chat?.id) return;
+  const chatId = message.chat.id;
+  const userId = callback?.from?.id ?? update.message?.from?.id;
+  const admin = isAdmin(env, userId);
+
+  if (!callback) {
+    const command = String(update.message?.text || '').trim();
+    if (/^\/(start|proxy)(@\w+)?(?:\s|$)/i.test(command)) {
+      await api('sendMessage', { chat_id: chatId, ...menu(admin) });
+      return;
+    }
+    if (/^\/admin(@\w+)?(?:\s|$)/i.test(command)) {
+      if (!admin) {
+        await api('sendMessage', { chat_id: chatId, text: '⛔ دسترسی این بخش فقط برای ادمین فعال است.' });
+        return;
+      }
+      await api('sendMessage', { chat_id: chatId, ...adminPanel() });
+    }
+    return;
+  }
+
+  const edit = payload => api('editMessageText', {
+    chat_id: chatId,
+    message_id: message.message_id,
+    disable_web_page_preview: true,
+    ...payload,
+  });
+  await api('answerCallbackQuery', { callback_query_id: callback.id });
+
+  const [action, value, countValue] = String(callback.data || '').split(':');
+  if (action === 'a') {
+    if (!admin) return edit({ text: '⛔ دسترسی غیرمجاز.' });
+    if (value === 'home') return edit(adminPanel());
+    if (value === 'back') return edit(menu(true));
+    if (value === 'stats') {
+      const db = await load(env).catch(() => null);
+      if (!db) return edit({ text: '⚠️ دیتاست فعلاً در دسترس نیست.', reply_markup: adminPanel().reply_markup });
+      const age = Math.max(0, Math.round((Date.now() - Date.parse(db.updated)) / 60000));
+      return edit({
+        text: `📊 <b>وضعیت Proxy Hub</b>\n\n✅ پروکسی‌های تاییدشده با هندشیک MTProto: <b>${Number(db.alive) || db.proxies.length}</b>\n🔎 کاندیداهای پیدا‌شده: <b>${Number(db.total) || 0}</b>\n🕒 آخرین جمع‌آوری: <b>${age} دقیقه پیش</b>\n📅 ${db.updated || 'نامشخص'}`,
+        reply_markup: adminPanel().reply_markup,
+      });
+    }
+    if (value === 'refresh') {
+      const result = await dispatchCollection(env).catch(error => ({ ok: false, error: error.message }));
+      return edit(result.ok
+        ? { text: '✅ اجرای جمع‌آوری پروکسی‌ها در GitHub Actions شروع شد. پس از پایان کار، وب‌سایت به‌صورت خودکار دیتای جدید را می‌گیرد.', reply_markup: adminPanel().reply_markup }
+        : { text: `❌ اجرای خودکار انجام نشد.\n${String(result.error || 'خطای نامشخص').slice(0, 500)}`, reply_markup: adminPanel().reply_markup });
+    }
+    return;
+  }
+
+  if (action === 's') return edit(menu(admin));
+  const count = Number(action === 'c' ? value : countValue);
+  if (!CNT.includes(count)) return;
+
+  const db = await load(env).catch(() => null);
+  if (!db) return edit({ text: '⚠️ هنوز داده‌ای جمع نشده یا منبع GitHub در دسترس نیست؛ کمی بعد دوباره امتحان کن.' });
+  if (action === 'c') {
+    const rows = [[{ text: `🌍 همه (${db.alive || db.proxies.length})`, callback_data: `g:all:${count}` }]];
+    const countryButtons = countries(db).slice(0, 12).map(item => ({
+      text: `${item.flag} ${item.name} (${item.k})`,
+      callback_data: `g:${item.c}:${count}`,
+    }));
+    for (let i = 0; i < countryButtons.length; i += 2) rows.push(countryButtons.slice(i, i + 2));
+    return edit({ text: `🌍 کدوم کشور؟ (${count} تا)`, reply_markup: { inline_keyboard: rows } });
+  }
+  if (action === 'g' && CC.test(value)) {
+    const list = pick(db, value, count);
+    if (!list.length) {
+      return edit({
+        text: 'برای این کشور پروکسی تاییدشده‌ای وجود ندارد.',
+        reply_markup: { inline_keyboard: [[{ text: '🌍 انتخاب کشور', callback_data: `c:${count}` }]] },
+      });
+    }
+    const mins = Math.max(0, Math.round((Date.now() - Date.parse(db.updated)) / 60000));
+    const keyboard = [];
+    for (let i = 0; i < list.length; i += 2) {
+      keyboard.push(list.slice(i, i + 2).map(proxy => ({
+        text: `🔌 ${flag(proxy.c)} ${proxy.c} · ${proxy.ms}ms`,
+        url: link(proxy),
+      })));
+    }
+    keyboard.push([
+      { text: '🔄 دسته جدید', callback_data: `g:${value}:${count}` },
+      { text: '🌍 کشور', callback_data: `c:${count}` },
+      { text: '🔢 تعداد', callback_data: 's' },
+    ]);
+    return edit({
+      text: `✅ <b>${list.length} پروکسی تاییدشده با هندشیک MTProto</b>${value === 'all' ? '' : ' · ' + flag(value) + ' ' + cname(value)}\n🕒 ${mins} دقیقه پیش بررسی شده، از ${db.alive || db.proxies.length} پروکسی سالم\n👇 روی هر دکمه بزن تا وصل بشی`,
+      reply_markup: { inline_keyboard: keyboard },
+    });
   }
 }
 
 export default {
-  async fetch(req, env, ctx) {
-    const u = new URL(req.url);
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
     try {
-      if (u.pathname === '/webhook' && req.method === 'POST') {
-        if (req.headers.get('x-telegram-bot-api-secret-token') !== env.WEBHOOK_SECRET) return new Response('no', { status: 403 });
-        ctx.waitUntil(bot(env, await req.json()).catch(console.error)); return new Response('ok');
+      if (url.pathname === '/webhook' && request.method === 'POST') {
+        if (!env.WEBHOOK_SECRET || request.headers.get('x-telegram-bot-api-secret-token') !== env.WEBHOOK_SECRET) {
+          return new Response('no', { status: 403 });
+        }
+        ctx.waitUntil(bot(env, await request.json()).catch(error => console.error('telegram update failed:', error)));
+        return new Response('ok');
       }
-      if (u.pathname === '/setup' && u.searchParams.get('key') === env.WEBHOOK_SECRET) {
-        const t = `https://api.telegram.org/bot${env.BOT_TOKEN}/`, post = (m, b) => fetch(t + m, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
-        return J([await post('setWebhook', { url: u.origin + '/webhook', secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message', 'callback_query'] }),
-          await post('setMyCommands', { commands: [{ command: 'proxy', description: 'دریافت پروکسی تست‌شده' }] })]);
+
+      if (url.pathname === '/setup' && url.searchParams.get('key') === env.WEBHOOK_SECRET) {
+        const api = `https://api.telegram.org/bot${env.BOT_TOKEN}/`;
+        const post = (method, body) => fetch(api + method, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }).then(response => response.json());
+        return J([
+          await post('setWebhook', {
+            url: `${url.origin}/webhook`,
+            secret_token: env.WEBHOOK_SECRET,
+            allowed_updates: ['message', 'callback_query'],
+          }),
+          await post('setMyCommands', {
+            commands: [
+              { command: 'proxy', description: 'دریافت پروکسی تست‌شده' },
+              { command: 'admin', description: 'پنل مدیریت (ادمین)' },
+            ],
+          }),
+        ]);
       }
-      if (u.pathname === '/api/proxies') {
-        const db = await load(env), n = Math.min(30, Math.max(1, +u.searchParams.get('n') || 10)), cc = u.searchParams.get('cc') || 'all';
-        return J({ updated: db.updated, alive: db.alive, countries: countries(db), proxies: pick(db, CC.test(cc) ? cc : 'all', n).map(p => ({ s: p.s, p: p.p, c: p.c, ms: p.ms, link: link(p), flag: flag(p.c), cn: cname(p.c) })) });
+
+      if (url.pathname === '/api/proxies') {
+        const db = await load(env);
+        const count = Math.min(30, Math.max(1, Number(url.searchParams.get('n')) || 10));
+        const country = url.searchParams.get('cc') || 'all';
+        const selected = pick(db, CC.test(country) ? country : 'all', count);
+        return J({
+          updated: db.updated,
+          alive: db.alive || db.proxies.length,
+          countries: countries(db),
+          proxies: selected.map(proxy => ({
+            s: proxy.s,
+            p: proxy.p,
+            c: proxy.c,
+            ms: proxy.ms,
+            mode: proxy.mode || 'MTProto',
+            dc: proxy.dc,
+            link: link(proxy),
+            flag: flag(proxy.c),
+            cn: cname(proxy.c),
+          })),
+        });
       }
-      if (u.pathname === '/api/test') {              // فقط پروکسی‌های داخل لیست، که اسکنر پورت نشه
-        const h = u.searchParams.get('h') || '', p = +u.searchParams.get('p'), db = await load(env);
-        if (!db.proxies.some(x => x.s === h && x.p === p)) return J({ error: 'unknown' }, 400);
-        return J({ ms: await tcpTest(h, p) });
-      }
-    } catch (e) { return J({ error: 'fail' }, 500); }
-    return new Response(PAGE, { headers: { 'content-type': 'text/html;charset=utf-8' } });
-  }
+    } catch (error) {
+      console.error('request failed:', error);
+      if (url.pathname.startsWith('/api/')) return J({ error: 'service temporarily unavailable' }, 503);
+    }
+
+    return new Response(PAGE, {
+      headers: { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store' },
+    });
+  },
 };

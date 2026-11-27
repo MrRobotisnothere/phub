@@ -3,4 +3,6 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-GH_REPO = "MrRobotIsnothere/phub"
+GH_REPO = "MrRobotisnothere/phub"
+GH_BRANCH = "main"
+ADMIN_IDS = "8056433056"
