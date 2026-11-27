@@ -3,4 +3,4 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-GH_REPO = "YOUR_GITHUB_USER/proxy-hub"
+GH_REPO = "MrRobotIsnothere/phub"
