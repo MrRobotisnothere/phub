@@ -110,6 +110,8 @@ async function run({silent=false}={}){
 $('#go').onclick=()=>run();
 $('#cc').onchange=()=>run();
 run();
-// Refresh the visible page automatically; the GitHub workflow also collects a new list every 5 minutes.
+// Refresh the visible page automatically every 5 minutes. Refresh immediately
+// when returning to a background tab so it does not keep showing an old list.
 setInterval(()=>{if(!document.hidden)run({silent:true})},5*60*1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)run({silent:true})});
 </script>

@@ -5,4 +5,13 @@ compatibility_date = "2025-01-01"
 [vars]
 GH_REPO = "MrRobotisnothere/phub"
 GH_BRANCH = "main"
+GH_DATA_BRANCH = "data"
 ADMIN_IDS = "8056433056"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Wrangler provisions this KV namespace on `npx wrangler deploy` and writes its ID here.
+[[kv_namespaces]]
+binding = "SUBSCRIPTIONS"
+id = "cd8c4389f6f6433289da5d75453f18f2"
