@@ -1,0 +1,6 @@
+# هر خط یه چنل عمومی تلگرام (بدون @). اینا نمونه‌ان، خودت چک کن و چنل‌های زنده رو اضافه کن
+ProxyMTProto
+MTProxyT
+iMTProto
+Myproxy_iran
+proxymtprotoir
