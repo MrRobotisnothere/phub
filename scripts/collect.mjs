@@ -1,6 +1,6 @@
 import fs from 'node:fs'; import net from 'node:net'; import dns from 'node:dns/promises';
 import { parseSecret, checkProxy } from '../worker/src/mtproto.mjs';
-import { checkFromIran } from './iran.mjs';
+import { checkFromIran, idOf, irPlan, irApply, irState } from './iran.mjs';
 
 const WORKER = (process.env.WORKER_URL || '').replace(/\/+$/, ''), KEY = process.env.INGEST_KEY || '';
 const PAGES = 4, CONC = 200, TRIES = 2, TIMEOUT = 7000, KEEP = 1500, GEO_BATCHES = 10;
@@ -109,25 +109,28 @@ if (!found.size) await fail('هیچ پروکسی‌ای از چنل‌ها پی�
 const alive = await pool([...found.values()], CONC, test);
 log('alive', alive.length);
 if (!alive.length) await fail(`از ${found.size} پروکسی پیدا شده هیچ‌کدوم هندشیک MTProto رو رد نکرد`);
-// ---------- reachability from inside Iran (check-host.net Iranian nodes). A few proxies per run, fastest first, re-checked every 3 h ----------
-const IR_PER_RUN = +(process.env.IR_PER_RUN ?? 12), IR_RECHECK = 3 * 36e5, IR_KEEP = 36 * 36e5, iq = cfg.iq || {};
-const idOf = p => `${p.server}:${p.port}:${p.secret.slice(0, 12)}`;          // must match pid() in the worker
+// ---------- STRICT FILTER: only proxies that connect from INSIDE Iran (check-host.net Iranian nodes) are published, the rest are dropped ----------
+// Each run tests IR_PER_RUN proxies (never-tested first, then the stalest; re-checked every 3 h). Results live in db.hist, so progress carries over between runs.
+// IR_STRICT=0 (or IR_PER_RUN=0) = publish everything except proxies that FAILED from Iran, untested ones included.
+const IR_PER_RUN = +(process.env.IR_PER_RUN ?? 30), STRICT = IR_PER_RUN > 0 && process.env.IR_STRICT !== '0', hist = cfg.iq || {};
 let irSent = 0;
 if (IR_PER_RUN > 0) {
-  const todo = [...alive].sort((a, b) => a.ms - b.ms).filter(p => !(iq[idOf(p)] && Date.now() - iq[idOf(p)].qt < IR_RECHECK)).slice(0, IR_PER_RUN).map(p => ({ id: idOf(p), host: p.server, port: p.port }));
-  irSent = todo.length;
-  const r = await checkFromIran(todo, { log }).catch(e => ({ results: new Map(), halted: e.message }));
-  for (const [id, v] of r.results) iq[id] = { q: ((iq[id]?.q || '') + (v.ok / v.of >= .5 ? 'g' : 'b')).slice(-6), qt: Date.now() };
+  const todo = irPlan(alive, hist, IR_PER_RUN); irSent = todo.length;
+  const r = await checkFromIran(todo, { log, gapMs: +(process.env.IR_GAP_MS ?? 6000), budgetMs: +(process.env.IR_BUDGET_MS ?? 240000) }).catch(e => ({ results: new Map(), halted: e.message }));
+  irApply(hist, r.results);
   for (const d of r.diag || []) log('  check-host:', d);
   log('iran-check: sent', todo.length, 'answered', r.results.size, 'reachable', [...r.results.values()].filter(v => v.ok / v.of >= .5).length, r.halted ? `(stopped: ${r.halted})` : '');
-}
-const irKeep = p => { const e = iq[idOf(p)]; return e && Date.now() - e.qt < IR_KEEP ? { q: e.q, qt: e.qt } : {}; };
-const irStat = l => { const k = l.filter(p => p.q); return { known: k.length, good: k.filter(p => p.q.endsWith('g')).length, sent: irSent }; };
-const cc = await geo(alive);
-const proxies = alive.map(p => ({ s: p.server, p: p.port, k: p.secret, i: p.ip, ms: p.ms, c: cc[p.ip] || 'XX', t: p.t, ...irKeep(p) })).sort((a, b) => a.ms - b.ms).slice(0, KEEP);
-const aliveKeys = new Set(alive.map(p => `${p.server}:${p.port}:${p.secret}`));
+} else irApply(hist, new Map());
+const st = alive.map(p => [p, irState(p, hist)]), cnt = k => st.filter(x => x[1] === k).length;
+const keep = st.filter(([, k]) => STRICT ? k === 'ok' : k !== 'bad').map(x => x[0]);
+const irStat = { verified: cnt('ok'), failed: cnt('bad'), pending: cnt('pending'), sent: irSent, strict: STRICT };
+log('from Iran: verified', irStat.verified, '| failed', irStat.failed, '| not tested yet', irStat.pending, '| published', keep.length);
+const irKeep = p => { const e = hist[idOf(p)]; return e ? { q: e.q, qt: e.qt } : {}; };
+const cc = await geo(keep);
+const proxies = keep.map(p => ({ s: p.server, p: p.port, k: p.secret, i: p.ip, ms: p.ms, c: cc[p.ip] || 'XX', t: p.t, ...irKeep(p) })).sort((a, b) => a.ms - b.ms).slice(0, KEEP);
+const aliveKeys = new Set(keep.map(p => `${p.server}:${p.port}:${p.secret}`));
 const chStats = channels.map(n => ({ n, f: perChan.get(n)?.size || 0, a: [...(perChan.get(n) || [])].filter(k => aliveKeys.has(k)).length, w: diag.get(n) || '' }));
-const db = { updated: new Date().toISOString(), took: Math.round((Date.now() - T0) / 1000), total: found.size, alive: alive.length, iran: irStat(proxies), channels: chStats, proxies };
+const db = { updated: new Date().toISOString(), took: Math.round((Date.now() - T0) / 1000), total: found.size, alive: proxies.length, cand: alive.length, iran: irStat, hist, channels: chStats, proxies };
 fs.mkdirSync('out', { recursive: true }); fs.writeFileSync('out/proxies.json', JSON.stringify(db));
 if (WORKER && KEY) {
   const r = await hub('/internal/ingest', { method: 'POST', body: JSON.stringify(db) }).catch(e => ({ ok: false, status: e.message }));

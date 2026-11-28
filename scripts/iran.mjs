@@ -62,3 +62,16 @@ export async function checkFromIran(list, { base = 'https://check-host.net', nod
   await Promise.all(tasks);
   return { results, halted, nodes, diag };
 }
+
+// ---- bookkeeping: hist = { id: { q: last 6 results 'g'/'b', qt: time of last check } }, kept inside the db so failed/untested proxies are remembered ----
+export const IR_RECHECK = 3 * 36e5, IR_KEEP = 24 * 36e5;
+export const idOf = p => `${p.server}:${p.port}:${p.secret.slice(0, 12)}`;     // must match pid() in the worker
+// who to test now: never-tested first (fastest first), then the ones checked longest ago; nobody checked < 3 h ago
+export const irPlan = (alive, hist, perRun, now = Date.now()) => alive.filter(p => { const e = hist[idOf(p)]; return !e || now - e.qt > IR_RECHECK; })
+  .sort((a, b) => (hist[idOf(a)]?.qt || 0) - (hist[idOf(b)]?.qt || 0) || a.ms - b.ms).slice(0, perRun).map(p => ({ id: idOf(p), host: p.server, port: p.port }));
+export function irApply(hist, results, now = Date.now()) {                       // reachable = at least half of the Iranian nodes that answered connected
+  for (const [id, v] of results) hist[id] = { q: ((hist[id]?.q || '') + (v.ok / v.of >= .5 ? 'g' : 'b')).slice(-6), qt: now };
+  for (const id of Object.keys(hist)) if (now - hist[id].qt > IR_KEEP) delete hist[id];
+  const all = Object.entries(hist); if (all.length > 2000) for (const [id] of all.sort((a, b) => a[1].qt - b[1].qt).slice(0, all.length - 2000)) delete hist[id];
+}
+export const irState = (p, hist, now = Date.now()) => { const e = hist[idOf(p)]; return !e || now - e.qt >= IR_KEEP ? 'pending' : e.q.endsWith('g') ? 'ok' : 'bad'; };
