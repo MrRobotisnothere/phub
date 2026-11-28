@@ -118,6 +118,7 @@ if (IR_PER_RUN > 0) {
   irSent = todo.length;
   const r = await checkFromIran(todo, { log }).catch(e => ({ results: new Map(), halted: e.message }));
   for (const [id, v] of r.results) iq[id] = { q: ((iq[id]?.q || '') + (v.ok / v.of >= .5 ? 'g' : 'b')).slice(-6), qt: Date.now() };
+  for (const d of r.diag || []) log('  check-host:', d);
   log('iran-check: sent', todo.length, 'answered', r.results.size, 'reachable', [...r.results.values()].filter(v => v.ok / v.of >= .5).length, r.halted ? `(stopped: ${r.halted})` : '');
 }
 const irKeep = p => { const e = iq[idOf(p)]; return e && Date.now() - e.qt < IR_KEEP ? { q: e.q, qt: e.qt } : {}; };

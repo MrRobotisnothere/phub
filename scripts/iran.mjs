@@ -1,41 +1,64 @@
 // Tests proxies from INSIDE Iran with no server/device of ours: asks check-host.net (free public API, no key) to open a TCP
-// connection from its Iranian nodes (Tehran, Shiraz, Tabriz, Esfahan, Karaj ...) and reads the result.
-// It proves the IP:port is reachable from Iran (the most common block), NOT that the MTProto handshake survives DPI.
+// connection from its Iranian nodes and reads the result. Proves IP:port is reachable from Iran, NOT that the MTProto handshake survives DPI.
+// check-host rate-limits bursts (HTTP 429 / {"error":"limit_exceeded"}), so: checks are STARTED one at a time with a gap, polling runs in
+// the background, and a limit answer means "wait 20 s, then 40 s, and slow down" instead of giving up on the first one.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const FALLBACK = ['ir1', 'ir3', 'ir4', 'ir5', 'ir6'].map(n => n + '.node.check-host.net');
 
-// list: [{ id, host, port }]  →  { results: Map(id → { ok, of }), halted, nodes }   ok = nodes that connected, of = nodes that answered
-export async function checkFromIran(list, { base = 'https://check-host.net', conc = 3, nodesPerCheck = 3, budgetMs = 90000, firstWaitMs = 4000, pollMs = 2500, log = () => {} } = {}) {
-  const t0 = Date.now(), results = new Map(); let halted = '';
-  const get = async path => {
-    const r = await fetch(base + path, { headers: { accept: 'application/json', 'user-agent': 'proxy-hub (github actions)' }, signal: AbortSignal.timeout(15000) });
-    if (r.status === 429 || r.status === 403) halted = 'HTTP ' + r.status;
-    return r.json().catch(() => null);
+// list: [{ id, host, port }]  →  { results: Map(id → { ok, of }), halted, nodes, diag }   ok = nodes that connected, of = nodes that answered
+export async function checkFromIran(list, { base = 'https://check-host.net', nodesPerCheck = 3, budgetMs = 150000, gapMs = 8000, firstWaitMs = 5000, pollMs = 3000, polls = 6, retryMs = [20000, 40000], log = () => {} } = {}) {
+  const t0 = Date.now(), results = new Map(), diag = [], miss = new Map(); let halted = '', gap = gapMs, lastStart = 0, nodes = FALLBACK;
+  const call = async path => {                       // never throws
+    try {
+      const r = await fetch(base + path, { headers: { accept: 'application/json', 'user-agent': 'proxy-hub (github actions)' }, signal: AbortSignal.timeout(15000) });
+      const txt = await r.text(); let j = null; try { j = JSON.parse(txt); } catch {}
+      const limited = r.status === 429 || (typeof j?.error === 'string' && /limit/i.test(j.error));
+      if ((!r.ok || j?.error) && diag.length < 4) diag.push(`${path.split('?')[0]} -> HTTP ${r.status} ${txt.slice(0, 140).replace(/\s+/g, ' ')}`);
+      return { j, limited, forbidden: r.status === 403, ra: (+r.headers.get('retry-after') || 0) * 1000 };
+    } catch (e) { if (diag.length < 4) diag.push(`${path.split('?')[0]} -> ${e.message}`); return { j: null }; }
   };
-  let nodes = FALLBACK;
-  try {
-    const j = await get('/nodes/hosts');
-    const n = Object.entries(j?.nodes || {}).filter(([h, v]) => /^ir\d/.test(h) || v?.location?.[0] === 'ir').map(([h]) => h);
-    if (n.length) nodes = n;
-  } catch {}
+  const nj = (await call('/nodes/hosts')).j;
+  const found = Object.entries(nj?.nodes || {}).filter(([h, v]) => /^ir\d/.test(h) || v?.location?.[0] === 'ir').map(([h]) => h);
+  if (found.length) nodes = found;
   log('iran nodes', nodes.length);
-  const one = async it => {
-    if (halted || Date.now() - t0 > budgetMs) return;
-    const ns = [...nodes].sort(() => Math.random() - .5).slice(0, nodesPerCheck);
-    const j = await get(`/check-tcp?host=${encodeURIComponent(it.host + ':' + it.port)}&` + ns.map(n => 'node=' + n).join('&'));
-    if (typeof j?.error === 'string' && /limit/i.test(j.error)) halted = j.error;
-    if (!j || j.ok !== 1 || !j.request_id) return;
+
+  const start = async it => {                        // → { id, ns } | undefined
+    const ns = nodes.filter(n => (miss.get(n) || 0) < 2).sort(() => Math.random() - .5).slice(0, nodesPerCheck);
+    if (!ns.length) return;
+    const path = `/check-tcp?host=${encodeURIComponent(it.host + ':' + it.port)}&` + ns.map(n => 'node=' + n).join('&');
+    for (let a = 0; a <= retryMs.length; a++) {
+      const w = lastStart + gap - Date.now(); if (w > 0) await sleep(w);
+      lastStart = Date.now();
+      const r = await call(path);
+      if (r.j?.ok === 1 && r.j.request_id) return { id: r.j.request_id, ns };
+      if (r.forbidden) { halted = 'HTTP 403 (check-host refused this IP)'; return; }
+      if (!r.limited) return;                        // some other error: skip this proxy only
+      if (a === retryMs.length || Date.now() - t0 + retryMs[a] > budgetMs) { halted = 'rate limited'; return; }
+      gap = Math.min(gap * 2, 30000); log(`rate limited, waiting ${(r.ra || retryMs[a]) / 1000}s, gap now ${gap / 1000}s`);
+      await sleep(r.ra || retryMs[a]);
+    }
+  };
+  const poll = async (it, { id, ns }) => {
     await sleep(firstWaitMs);
-    let ok = 0, of = 0;
-    for (let i = 0; i < 5; i++) {
-      const v = Object.values(await get('/check-result/' + j.request_id) || {}).filter(x => Array.isArray(x) && x[0]);
+    let ok = 0, of = 0, last = {};
+    for (let i = 0; i < polls; i++) {
+      const r = await call('/check-result/' + id);
+      if (r.limited) { await sleep(r.ra || 10000); continue; }
+      last = r.j || {};
+      const v = Object.values(last).filter(x => Array.isArray(x) && x[0]);
       of = v.length; ok = v.filter(x => x[0].time != null && !x[0].error).length;
-      if (of >= ns.length || halted || Date.now() - t0 > budgetMs + 20000) break;
+      if (of >= ns.length) break;
       await sleep(pollMs);
     }
+    for (const n of ns) if (!(Array.isArray(last[n]) && last[n][0])) miss.set(n, (miss.get(n) || 0) + 1);   // node never answered: stop using it this run
     if (of) results.set(it.id, { ok, of });          // nobody answered = unknown, record nothing
   };
-  let i = 0;
-  await Promise.all(Array.from({ length: conc }, async () => { while (i < list.length) await one(list[i++]).catch(() => {}); }));
-  return { results, halted, nodes };
+  const tasks = [];
+  for (const it of list) {
+    if (halted || Date.now() - t0 > budgetMs) break;
+    const s = await start(it);
+    if (s) tasks.push(poll(it, s));                  // polling continues in the background while the next check is started
+  }
+  await Promise.all(tasks);
+  return { results, halted, nodes, diag };
 }
