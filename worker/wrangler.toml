@@ -3,15 +3,18 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-GH_REPO = "MrRobotisnothere/phub"
-GH_BRANCH = "main"
-GH_DATA_BRANCH = "data"
-ADMIN_IDS = "8056433056"
+GH_REPO = "YOUR_GITHUB_USER/proxy-hub"   # owner/repo that holds the workflow
+GH_REF = "main"                          # branch the workflow lives on
+GH_WORKFLOW = "collect.yml"
+ADMIN_IDS = ""                           # comma-separated Telegram numeric ids, e.g. "123456789,987654321" (send /id to the bot to get yours)
 
+# wrangler kv namespace create HUB   -> paste the id here
+[[kv_namespaces]]
+binding = "HUB"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Cloudflare fires this every 5 minutes and tells GitHub Actions to run the collector
 [triggers]
 crons = ["*/5 * * * *"]
 
-# Wrangler provisions this KV namespace on `npx wrangler deploy` and writes its ID here.
-[[kv_namespaces]]
-binding = "SUBSCRIPTIONS"
-id = "cd8c4389f6f6433289da5d75453f18f2"
+# Secrets (wrangler secret put NAME): BOT_TOKEN, WEBHOOK_SECRET, GH_TOKEN, INGEST_KEY

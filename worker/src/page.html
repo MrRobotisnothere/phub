@@ -1,6 +1,6 @@
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Proxy Hub | ایستگاه پروکسی</title>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&family=Space+Grotesk:wght@500;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
 <style>
 :root{--void:#05030f;--violet:#6a3df0;--cyan:#36e0ff;--ok:#4dffb0;--bad:#ff6a3d;--tx:#e9e6ff;--dim:#8f8ab8}
 *{box-sizing:border-box;margin:0}
@@ -37,81 +37,64 @@ select option{background:#120c2b}
 .act a,.act button{flex:1;text-align:center;font:inherit;font-size:14px;padding:7px;border-radius:12px;border:1px solid #ffffff26;background:#ffffff0d;color:var(--tx);cursor:pointer;text-decoration:none}
 .act a{background:var(--cyan);color:#021018;font-weight:700;border:0}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
-</style>
+@media(max-width:640px){.planet{display:none}}
+.tg{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid #ffffff2e;color:var(--dim);font-weight:400;direction:ltr}
+.cc{font:500 12px 'Space Grotesk',monospace;color:var(--dim);direction:ltr}
+</style></head><body>
 <canvas id="sky"></canvas><div class="neb"></div>
 <main>
-<header><div class="planet"></div><h1>Proxy Hub</h1><p>پروکسی‌های تلگرام با هندشیک واقعی MTProto بررسی می‌شوند؛ فهرست هر ۵ دقیقه تازه می‌شود.</p></header>
+<header><div class="planet"></div><h1>Proxy Hub</h1><p>ایستگاه پروکسی تلگرام. هر دسته رو همین‌جا زنده تست می‌کنیم.</p></header>
 <section class="bar"><span id="chips"></span><select id="cc" aria-label="کشور"><option value="all">🌍 همه کشورها</option></select><button id="go">🚀 پرتاب دسته جدید</button></section>
-<div id="stat" aria-live="polite"></div><section id="grid"></section>
+<div id="stat"></div><section id="grid"></section>
 </main>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-let n=10,speed=.4,busy=false;
-const cv=$('#sky'),g=cv.getContext('2d');let W,H,S=[];
+let n=10,speed=.4;
+// ستاره‌ها: با هر پرتاب، سرعت نوری میگیرن
+const cv=$('#sky'),g=cv.getContext('2d');let W,H,S;
 function rs(){W=cv.width=innerWidth;H=cv.height=innerHeight;S=Array.from({length:320},()=>({x:(Math.random()-.5)*W*2,y:(Math.random()-.5)*H*2,z:Math.random()*W}))}
 addEventListener('resize',rs);rs();
-function stars(){
-  if(!g)return;
-  g.fillStyle='rgba(5,3,15,'+(speed>5?.2:.6)+')';g.fillRect(0,0,W,H);
-  for(const s of S){const pz=s.z;s.z-=speed;if(s.z<1){s.z=W;s.x=(Math.random()-.5)*W*2;s.y=(Math.random()-.5)*H*2;continue}
-    const k=W/2/s.z,k0=W/2/pz,x=s.x*k+W/2,y=s.y*k+H/2,r=Math.min(2.4,(1-s.z/W)*2.4)+.2;
-    g.strokeStyle=g.fillStyle='hsl('+(190+s.x%70)+',90%,'+(60+r*12)+'%)';
-    if(speed>5){g.lineWidth=r;g.beginPath();g.moveTo(s.x*k0+W/2,s.y*k0+H/2);g.lineTo(x,y);g.stroke()}else g.fillRect(x,y,r,r)
-  }
-  speed+=(.4-speed)*.035;
-  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(stars);
-}
-if(!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(stars);
+(function f(){g.fillStyle='rgba(5,3,15,'+(speed>5?.2:.6)+')';g.fillRect(0,0,W,H);
+for(const s of S){const pz=s.z;s.z-=speed;if(s.z<1){s.z=W;s.x=(Math.random()-.5)*W*2;s.y=(Math.random()-.5)*H*2;continue}
+const k=W/2/s.z,k0=W/2/pz,x=s.x*k+W/2,y=s.y*k+H/2,r=Math.min(2.4,(1-s.z/W)*2.4)+.2;
+g.strokeStyle=g.fillStyle='hsl('+(190+s.x%70)+',90%,'+(60+r*12)+'%)';
+if(speed>5){g.lineWidth=r;g.beginPath();g.moveTo(s.x*k0+W/2,s.y*k0+H/2);g.lineTo(x,y);g.stroke()}else g.fillRect(x,y,r,r)}
+speed+=((matchMedia('(prefers-reduced-motion: reduce)').matches?0:.4)-speed)*.035;requestAnimationFrame(f)})();
 
-$('#chips').innerHTML=[5,10,20].map(v=>`<button class="chip${v===n?' on':''}" data-n="${v}">${v}</button>`).join(' ');
-$('#chips').onclick=e=>{const v=Number(e.target.closest('button')?.dataset.n);if(![5,10,20].includes(v))return;n=v;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',Number(c.dataset.n)===v));run()};
-const ago=t=>{const age=Math.max(0,Math.round((Date.now()-Date.parse(t))/60000));return age<1?'همین الان':age+' دقیقه پیش'};
-function updateCountries(list){
-  const select=$('#cc'),current=select.value;
-  select.replaceChildren(new Option('🌍 همه کشورها','all'));
-  for(const item of list||[])select.add(new Option(`${item.flag} ${item.name} (${item.k})`,item.c));
-  if([...select.options].some(option=>option.value===current))select.value=current;
-}
+$('#chips').innerHTML=[5,10,20].map(v=>`<button class="chip${v==n?' on':''}" data-n="${v}">${v}</button>`).join(' ');
+$('#chips').onclick=e=>{const v=+e.target.dataset.n;if(!v)return;n=v;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',+c.dataset.n==v))};
+const ago=t=>{const m=Math.round((Date.now()-Date.parse(t))/6e4);return m<1?'همین الان':m+' دقیقه پیش'};
 
-async function run({silent=false}={}){
-  if(busy)return;
-  busy=true;speed=60;$('#go').disabled=true;
-  if(!silent)$('#stat').textContent='در حال دریافت فهرست پروکسی‌های تاییدشده…';
+const TL={e:'Fake-TLS',d:'Secure',p:'Classic'};
+let busy=false,poll=0;
+async function run(){
+  if(busy)return;busy=true;clearTimeout(poll);
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)speed=60;
+  $('#go').disabled=true;$('#grid').innerHTML='';$('#stat').textContent='در حال دریافت از ایستگاه…';
   try{
-    const response=await fetch('/api/proxies?n='+n+'&cc='+encodeURIComponent($('#cc').value),{cache:'no-store'});
-    const data=await response.json();
-    if(!response.ok||!Array.isArray(data.proxies))throw new Error(data.error||'invalid response');
-    updateCountries(data.countries);
-    const cards=data.proxies.map(proxy=>{
-      const card=document.createElement('div');card.className='card ok';
-      const ms=Number(proxy.ms)||0;
-      card.innerHTML=`<div class="top"><b>${esc(proxy.flag)}</b>${esc(proxy.cn)}<span class="led"></span></div>
-        <div class="m"><span>${esc(proxy.s)}:${Number(proxy.p)}</span></div>
-        <div class="m"><span>MTProto <em>${ms}ms</em></span><span>DC <em>${esc(proxy.dc??'—')}</em></span></div>
-        <div class="pb"><i style="width:${Math.max(8,Math.min(100,100-ms/4))}%"></i></div>
-        <div class="m"><span>Handshake <em>${esc(proxy.mode||'MTProto')}</em></span><span>✅ verified</span></div>
-        <div class="act"><a rel="noopener" href="${esc(proxy.link)}">وصل شو</a><button type="button">کپی لینک</button></div>`;
-      card.querySelector('button').onclick=async event=>{
-        try{await navigator.clipboard.writeText(proxy.link);event.currentTarget.textContent='کپی شد'}
-        catch{prompt('لینک:',proxy.link)}
-      };
-      return card;
-    });
-    const grid=$('#grid');grid.replaceChildren(...cards);
-    const count=Number(data.alive)||cards.length;
-    $('#stat').textContent=`${cards.length} پروکسی از ${count} پروکسی سالم نمایش داده شد؛ همه با هندشیک واقعی MTProto تایید شده‌اند. آخرین جمع‌آوری: ${ago(data.updated)}.`;
-  }catch(error){
-    $('#stat').textContent='دریافت اطلاعات ناموفق بود. اتصال را بررسی کن؛ تلاش خودکار دوباره انجام می‌شود.';
-    console.error('proxy list refresh failed:',error);
-  }finally{
-    busy=false;$('#go').disabled=false;
-  }
+    const r=await fetch('/api/proxies?n='+n+'&cc='+encodeURIComponent($('#cc').value));
+    if(r.status===503){$('#stat').textContent='هنوز دیتایی نیست؛ جمع‌آوری اولیه شروع شده (۱ تا ۳ دقیقه). خودکار دوباره چک می‌کنم…';busy=false;$('#go').disabled=false;poll=setTimeout(run,15000);return}
+    if(!r.ok)throw 0;
+    const j=await r.json();if(!j.proxies)throw 0;
+    const sel=$('#cc');if(!sel.dataset.f){sel.dataset.f=1;j.countries.forEach(o=>sel.add(new Option(`${o.flag} ${o.name} (${o.k})`,o.c)))}
+    const cards=j.proxies.map(p=>{const el=document.createElement('div');el.className='card';
+      el.innerHTML=`<div class="top"><b>${esc(p.flag)}</b>${esc(p.cn)} <span class="cc">${esc(p.c)}</span><span class="led"></span></div>
+      <div class="m"><span>${esc(p.s)}:${p.p|0}</span><span class="tg">${TL[p.t]||''}</span></div>
+      <div class="m"><span>MTProto <em>${p.ms|0}ms</em></span><span>live <em class="lv">…</em></span></div>
+      <div class="pb"><i></i></div>
+      <div class="act"><a href="${esc(p.link)}">وصل شو</a><button>کپی لینک</button></div>`;
+      el.querySelector('button').onclick=async e=>{try{await navigator.clipboard.writeText(p.link);e.target.textContent='کپی شد'}catch{prompt('لینک:',p.link)}};
+      $('#grid').append(el);return[p,el]});
+    let ok=0,done=0;const q=[...cards];
+    await Promise.all([0,1,2,3].map(async()=>{while(q.length){const[p,el]=q.shift();let ms=null;
+      try{const t=await fetch('/api/test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({h:p.s,p:p.p,k:p.k,sig:p.sig})});ms=(await t.json()).ms}catch{}
+      const up=ms!=null;el.className='card '+(up?'ok':'bad');el.querySelector('.lv').textContent=up?ms+'ms':'بی‌پاسخ';
+      if(up){ok++;el.querySelector('.pb i').style.width=Math.max(8,100-ms/40)+'%'}
+      $('#stat').textContent='تست زنده هندشیک '+(++done)+' از '+cards.length+'، '+ok+' تا زنده'}}));
+    $('#stat').textContent=ok+' از '+cards.length+' پروکسی همین الان هندشیک MTProto رو رد کردن. آخرین جمع‌آوری: '+ago(j.updated);
+  }catch{$('#stat').textContent='ارتباط با سرور برقرار نشد. دوباره امتحان کن.'}
+  busy=false;$('#go').disabled=false;
 }
-$('#go').onclick=()=>run();
-$('#cc').onchange=()=>run();
-run();
-// Refresh the visible page automatically every 5 minutes. Refresh immediately
-// when returning to a background tab so it does not keep showing an old list.
-setInterval(()=>{if(!document.hidden)run({silent:true})},5*60*1000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)run({silent:true})});
-</script>
+$('#cc').onchange=run;
+$('#go').onclick=run;run();
+</script></body></html>

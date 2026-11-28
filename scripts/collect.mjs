@@ -1,137 +1,114 @@
-import fs from 'node:fs';
-import net from 'node:net';
-import dns from 'node:dns/promises';
-import { execFileSync } from 'node:child_process';
+import fs from 'node:fs'; import net from 'node:net'; import dns from 'node:dns/promises';
+import { parseSecret, checkProxy } from '../worker/src/mtproto.mjs';
 
-const channels = fs.readFileSync('channels.txt', 'utf8')
-  .split('\n').map(s => s.trim().replace(/^@/, ''))
-  .filter(s => s && !s.startsWith('#'));
-const PAGES = 4;
-const CONC = 120;
-const TIMEOUT = 15000;
+const WORKER = (process.env.WORKER_URL || '').replace(/\/+$/, ''), KEY = process.env.INGEST_KEY || '';
+const PAGES = 4, CONC = 200, TRIES = 2, TIMEOUT = 7000, KEEP = 1500, GEO_BATCHES = 10;
+const T0 = Date.now();
+const log = (...a) => console.log(`[${((Date.now() - T0) / 1000).toFixed(0)}s]`, ...a);
+const hub = (path, init = {}) => fetch(WORKER + path, { ...init, headers: { 'x-hub-key': KEY, 'content-type': 'application/json' }, signal: AbortSignal.timeout(30000) });
+
+// ---------- config (extra / removed channels from the bot's admin panel + geo cache) ----------
+let cfg = { add: [], del: [], geo: {} };
+if (WORKER && KEY) {
+  try { const r = await hub('/internal/config'); if (r.ok) cfg = { ...cfg, ...(await r.json()) }; else log('config HTTP', r.status); }
+  catch (e) { log('config unavailable:', e.message); }
+}
+const fromFile = fs.readFileSync('channels.txt', 'utf8').split('\n').map(s => s.trim().replace(/^@/, '')).filter(s => s && !s.startsWith('#'));
+const del = new Set(cfg.del.map(s => s.toLowerCase()));
+const channels = [...new Set([...fromFile, ...cfg.add])].filter(c => !del.has(c.toLowerCase()));
+log('channels', channels.length);
+
+// ---------- scrape ----------
 const rx = /(?:tg:\/\/proxy|https?:\/\/t\.me\/proxy)\?([^"'<\s]+)/g;
-const found = new Map();
-
+const found = new Map(), perChan = new Map();
 async function scrape(ch) {
+  const mine = new Set(); perChan.set(ch, mine);
   let before = '';
   for (let i = 0; i < PAGES; i++) {
     try {
-      const r = await fetch(`https://t.me/s/${ch}${before ? '?before=' + before : ''}`, {
-        headers: { 'user-agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(TIMEOUT),
-      });
-      if (!r.ok) break;
-      const html = await r.text();
-      for (const m of html.matchAll(rx)) {
+      const r = await fetch(`https://t.me/s/${ch}${before ? '?before=' + before : ''}`, { headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) break; const h = await r.text();
+      for (const m of h.matchAll(rx)) {
         const q = new URLSearchParams(m[1].replace(/&amp;/g, '&'));
-        const server = q.get('server');
-        const port = Number(q.get('port'));
-        const secret = q.get('secret');
-        if (server && Number.isInteger(port) && port > 0 && port < 65536 && secret) {
-          found.set(`${server}:${port}:${secret}`, { server, port, secret });
-        }
+        const server = (q.get('server') || '').trim().toLowerCase(), port = +q.get('port'), secret = (q.get('secret') || '').trim();
+        if (!server || !(port > 0 && port < 65536) || !parseSecret(secret)) continue;
+        const id = `${server}:${port}:${secret}`; mine.add(id);
+        if (!found.has(id)) found.set(id, { server, port, secret });
       }
-      const ids = [...html.matchAll(/data-post="[^/]+\/(\d+)"/g)].map(x => Number(x[1]));
-      if (!ids.length) break;
-      before = String(Math.min(...ids));
-    } catch (error) {
-      console.warn(`scrape failed for ${ch}: ${error.message}`);
-      break;
-    }
+      const ids = [...h.matchAll(/data-post="[^/]+\/(\d+)"/g)].map(x => +x[1]);
+      if (!ids.length) break; before = Math.min(...ids);
+    } catch { break; }
   }
 }
 
+// ---------- real MTProto handshake ----------
+const open = (host, port) => new Promise((res, rej) => {
+  const s = net.connect({ host, port }); s.setNoDelay(true);
+  const q = []; let waiter = null, ended = false, err = null, up = false;
+  const wake = () => { if (waiter) { const w = waiter; waiter = null; w(); } };
+  s.on('data', d => { q.push(new Uint8Array(d)); wake(); });
+  s.on('close', () => { ended = true; wake(); });
+  s.on('error', e => { err = e; ended = true; if (!up) rej(e); wake(); });
+  s.once('connect', () => { up = true; res({
+    write: b => new Promise((r, j) => s.write(b, e => e ? j(e) : r())),
+    read: async () => { while (!q.length && !ended) await new Promise(r => waiter = r); if (q.length) return q.shift(); if (err) throw err; return null; },
+    close: () => s.destroy() }); });
+});
+const isPublic = ip => !/^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|192\.0\.0\.|198\.1[89]\.|22[4-9]\.|2[3-5]\d\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip);
+
+async function test(p) {
+  let ip = p.server;
+  if (net.isIPv6(ip)) return;
+  if (!net.isIPv4(ip)) { try { ip = (await dns.lookup(p.server, { family: 4 })).address; } catch { return; } }
+  if (!isPublic(ip) && !process.env.ALLOW_PRIVATE) return;   // ALLOW_PRIVATE is for local tests only
+  const sec = parseSecret(p.secret); let best = null;
+  for (let i = 0; i < TRIES; i++) {
+    const r = await checkProxy({ open, host: ip, port: p.port, secret: sec, timeoutMs: TIMEOUT, attempt: i });
+    if (r.ok && (best == null || r.ms < best)) best = r.ms;
+  }
+  if (best == null) return;
+  return { ...p, ip, ms: best, t: sec.kind === 'ee' ? 'e' : sec.kind === 'dd' ? 'd' : 'p' };
+}
 async function pool(items, n, fn) {
-  const out = [];
-  let index = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
-    while (index < items.length) {
-      const item = items[index++];
-      try {
-        const value = await fn(item);
-        if (value) out.push(value);
-      } catch (error) {
-        console.warn('candidate processing failed:', error.message);
-      }
-    }
-  }));
+  const out = []; let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const v = await fn(items[i++]).catch(() => null); if (v) out.push(v); } }));
   return out;
 }
 
+// ---------- geo (only for IPs we haven't seen; ip-api batch is limited to ~15 req/min) ----------
 async function geo(list) {
-  const ips = [...new Set(list.map(p => p.ip))];
-  const map = {};
-  for (let i = 0; i < ips.length; i += 100) {
+  const map = { ...cfg.geo }, todo = [...new Set(list.map(p => p.ip))].filter(ip => !map[ip]);
+  log('geo lookups needed', todo.length);
+  for (let i = 0, b = 0; i < todo.length && b < GEO_BATCHES; i += 100, b++) {
     try {
-      const r = await fetch('http://ip-api.com/batch?fields=status,countryCode,query', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(ips.slice(i, i + 100)),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (r.ok) {
-        for (const x of await r.json()) if (x.status === 'success') map[x.query] = x.countryCode;
-      }
-    } catch (error) {
-      console.warn('geo lookup failed:', error.message);
-    }
-    if (i + 100 < ips.length) await new Promise(resolve => setTimeout(resolve, 4500));
+      const r = await fetch('http://ip-api.com/batch?fields=status,countryCode,query', { method: 'POST', body: JSON.stringify(todo.slice(i, i + 100)), signal: AbortSignal.timeout(15000) });
+      for (const x of await r.json()) if (x.status === 'success') map[x.query] = x.countryCode;
+    } catch {}
+    if (i + 100 < todo.length) await new Promise(r => setTimeout(r, 4500));
   }
   return map;
 }
 
-await pool(channels, 6, async channel => scrape(channel));
-console.log('unique candidates found:', found.size);
-if (!found.size) {
-  console.error('No MTProxy candidates found; keeping the previous data set.');
-  process.exit(1);
+// ---------- run ----------
+async function fail(reason) {
+  console.error('FAIL:', reason);
+  if (WORKER && KEY) await hub('/internal/fail', { method: 'POST', body: JSON.stringify({ reason }) }).catch(() => {});
+  process.exit(0);   // old data stays; don't spam red runs
 }
-
-// Resolve hostnames once for country lookups; the checker itself performs the
-// protocol-level MTProxy handshake against the advertised host and port.
-const candidates = await pool([...found.values()], CONC, async proxy => {
-  let ip = proxy.server;
-  if (!net.isIP(ip)) {
-    try { ip = (await dns.lookup(proxy.server)).address; }
-    catch { return null; }
-  }
-  return { ...proxy, ip };
-});
-
-fs.mkdirSync('.tmp', { recursive: true });
-fs.mkdirSync('out', { recursive: true });
-fs.writeFileSync('.tmp/candidates.json', JSON.stringify(candidates));
-console.log('resolved candidates:', candidates.length);
-
-// This Python helper performs MTProxy obfuscated2 / FakeTLS negotiation and
-// validates a Telegram resPQ response. A TCP connect alone is never accepted.
-execFileSync('python', ['scripts/check.py', '.tmp/candidates.json', 'out/alive.json'], { stdio: 'inherit' });
-const alive = JSON.parse(fs.readFileSync('out/alive.json', 'utf8'));
-console.log('MTProto handshake successes:', alive.length);
-if (!alive.length) {
-  console.error('No proxy completed a valid MTProto handshake; keeping the previous data set.');
-  process.exit(1);
-}
-
+await pool(channels, 6, async c => { await scrape(c); return null; });
+log('found', found.size);
+if (!found.size) await fail('هیچ پروکسی‌ای از چنل‌ها پیدا نشد (چنل‌ها یا دسترسی t.me رو چک کن)');
+const alive = await pool([...found.values()], CONC, test);
+log('alive', alive.length);
+if (!alive.length) await fail(`از ${found.size} پروکسی پیدا شده هیچ‌کدوم هندشیک MTProto رو رد نکرد`);
 const cc = await geo(alive);
-const data = alive.map(p => ({
-  s: p.server,
-  p: p.port,
-  k: p.secret,
-  i: p.ip,
-  ms: p.ping,
-  c: cc[p.ip] || 'XX',
-  mode: p.mode,
-  dc: p.dc,
-})).sort((a, b) => a.ms - b.ms);
-
-fs.writeFileSync('out/proxies.json', JSON.stringify({
-  updated: new Date().toISOString(),
-  total: found.size,
-  resolved: candidates.length,
-  alive: data.length,
-  check: 'mtproto-respq',
-  proxies: data,
-}));
-fs.rmSync('out/alive.json', { force: true });
-console.log('published dataset prepared:', data.length);
+const proxies = alive.map(p => ({ s: p.server, p: p.port, k: p.secret, i: p.ip, ms: p.ms, c: cc[p.ip] || 'XX', t: p.t })).sort((a, b) => a.ms - b.ms).slice(0, KEEP);
+const aliveKeys = new Set(alive.map(p => `${p.server}:${p.port}:${p.secret}`));
+const chStats = channels.map(n => ({ n, f: perChan.get(n)?.size || 0, a: [...(perChan.get(n) || [])].filter(k => aliveKeys.has(k)).length }));
+const db = { updated: new Date().toISOString(), took: Math.round((Date.now() - T0) / 1000), total: found.size, alive: alive.length, channels: chStats, proxies };
+fs.mkdirSync('out', { recursive: true }); fs.writeFileSync('out/proxies.json', JSON.stringify(db));
+if (WORKER && KEY) {
+  const r = await hub('/internal/ingest', { method: 'POST', body: JSON.stringify(db) }).catch(e => ({ ok: false, status: e.message }));
+  log('ingest', r.ok ? 'ok' : 'FAILED ' + r.status);
+  if (!r.ok) process.exit(1);
+} else log('WORKER_URL / INGEST_KEY not set: wrote out/proxies.json only');
